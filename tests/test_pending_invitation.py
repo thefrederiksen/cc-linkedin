@@ -32,6 +32,7 @@ never reaches for one - which is itself asserted below by passing `br=None`.
 """
 import os
 import sys
+import types
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -75,12 +76,15 @@ class ThePendingControlIsIdentifiedNotGuessed(unittest.TestCase):
 
 
 class APendingInvitationIsReportedAsOne(unittest.TestCase):
-    """`_connect` on the measured card. `br` is None on purpose: if the pending
-    path ever reaches for the browser to open the More menu, this raises rather
-    than passing."""
+    """`_connect` on the measured card. `br` carries only the page's URL on
+    purpose (the top card's invitation page is built from its slug since
+    devthrottle#4967): if the pending path ever reaches for the browser to open
+    the More menu, this raises rather than passing."""
 
     def decide(self, controls, degree="2nd"):
-        return P._connect(None, card(controls), "A Person", degree)
+        br = types.SimpleNamespace(page=types.SimpleNamespace(
+            url="https://www.linkedin.com/in/aperson/"))
+        return P._connect(br, card(controls), "A Person", degree)
 
     def test_can_connect_is_false_not_null(self):
         can_connect = self.decide([MESSAGE, PENDING, MORE])[0]

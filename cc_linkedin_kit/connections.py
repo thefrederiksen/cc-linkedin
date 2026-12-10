@@ -574,10 +574,14 @@ def _restriction(dump):
 #     of a press that has already sent. That request was blocked while it was
 #     measured, so this verb never presses that control, on the card or in the
 #     More menu.
-#   * THE CONTROL'S href IS THE INVITATION'S OWN PAGE. /preload/custom-invite/
-#     ?vanityName=<slug> renders LinkedIn's classic modal: it names the person,
-#     offers Add a note / Send without a note, and Dismiss closes it having sent
-#     nothing. That is the surface this verb acts on.
+#   * THE INVITATION'S OWN PAGE. /preload/custom-invite/?vanityName=<slug>
+#     renders LinkedIn's classic modal: it names the person, offers Add a note /
+#     Send without a note, and Dismiss closes it having sent nothing. That is the
+#     surface this verb acts on. Until 2026-12-08 it was the control's href;
+#     since 2026-12-09 the href is the home page or the profile's own URL
+#     (devthrottle#4967), and the page is built from the profile's slug only
+#     when the control's label names exactly the person on the top card - see
+#     people._invitation_page. The modal must still name that person.
 #
 # THE RULES, EACH ONE ENFORCED HERE RATHER THAN HOPED FOR
 #
@@ -800,6 +804,9 @@ def decide_precheck(degree, can_connect, reason, pending, via, url, slug):
     if via not in ("topcard", "more-menu"):
         raise Refused("the invite control was found at %r, which this verb was not measured on"
                       % via)
+    if url is None:
+        raise Refused("the invite control's invitation page cannot be proven to be for /in/%s: "
+                      "%s" % (slug, reason))
     got = invite_slug(url)
     if got != slug:
         raise Refused("the invite control's page is %r, which is for %r and not for /in/%s"

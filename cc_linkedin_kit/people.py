@@ -426,7 +426,7 @@ def _pending(controls):
     return None
 
 
-def _decide(item, where, via):
+def _decide(item, where, via, name, page_url):
     """(can_connect, reason, via, url) from the invite control that was found.
 
     RULING R5, and both directions of it. "You can invite this person" must never
@@ -448,7 +448,44 @@ def _decide(item, where, via):
                 "can be invited right now cannot be read off it - and a disabled control is "
                 "not the same answer as no invite control" % where,
                 None, None)
-    return True, "an invite control is %s" % where, via, _abs(item.get("href"))
+    url, why = _invitation_page(item, name, page_url)
+    if url is None:
+        return True, "an invite control is %s, but %s" % (where, why), via, None
+    return True, "an invite control is %s" % where, via, url
+
+
+def _invitation_page(item, name, page_url):
+    """(the invitation page this control is for, None) or (None, why not).
+
+    UNTIL 2026-12-08 the control's href WAS the invitation page:
+    /preload/custom-invite/?vanityName=<slug>. That is still believed whenever it
+    is there, and `connect` still refuses one that names somebody else.
+
+    MEASURED 2026-12-10 (devthrottle#4967): the top card's Connect <a> now carries
+    href https://www.linkedin.com/ - on another profile the profile's own URL -
+    and the same aria-label "Invite <name> to connect". The custom-invite page,
+    loaded for the profile's slug, still renders the same modal naming the same
+    person. So the page is built from the slug of the profile THIS PAGE IS, and
+    only when the control's own label names exactly the person on this top card.
+    The chain that proves it is for the intended person, link by link: the page
+    URL names the slug (connect checks it is the slug asked for), the top card
+    names the person, the control's label names that same person, and the modal
+    must then name them again before anything in it is pressed. A label naming
+    anyone else, or no label at all, gets no page and the run refuses."""
+    href = _abs(item.get("href"))
+    if S.CUSTOM_INVITE.search(href or ""):
+        return href, None
+    aria = re.sub(r"\s+", " ", item.get("aria") or "").strip()
+    who = re.sub(r"\s+", " ", name or "").strip()
+    if not who or aria != S.INVITE_ARIA_FOR % who:
+        return None, ("its href %r is not an invitation page and its label %r does not name "
+                      "%r, the person on this top card, so which invitation it opens cannot be "
+                      "proven" % (href, aria, who))
+    got = SLUG.search(page_url or "")
+    if not got:
+        return None, ("its href %r is not an invitation page and this page %r is not a profile, "
+                      "so there is no slug to build one from" % (href, page_url))
+    return S.CUSTOM_INVITE_URL % got.group(1), None
 
 
 def _connect(br, card, name, degree):
@@ -496,7 +533,7 @@ def _connect(br, card, name, degree):
                 None, None, True)
 
     top = _invite(card["controls"])
-    decided = _decide(top, "on the top card", "topcard")
+    decided = _decide(top, "on the top card", "topcard", name, br.page.url)
     if decided:
         # No pending control on the card this was read from, three lines above.
         return decided + (False,)
@@ -553,7 +590,7 @@ def _connect(br, card, name, degree):
                                          or menu_pending.get("text") or "")[:80]),
                 None, None, True)
 
-    decided = _decide(_invite(items), "in the More menu", "more-menu")
+    decided = _decide(_invite(items), "in the More menu", "more-menu", name, br.page.url)
     if decided:
         return decided + (False,)
     return (False,
