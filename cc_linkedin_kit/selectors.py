@@ -150,6 +150,9 @@ PROFILE_ROW_TOLERANCE = 6
 # right-hand rail's suggestion cards are full of it).
 INVITE_HREF = "custom-invite"
 INVITE_ARIA = re.compile(r"^Invite .+ to connect$", re.I)
+# The same label, for one named person: what proves which invitation a control
+# opens now that its href no longer says (devthrottle#4967). Matched whole.
+INVITE_ARIA_FOR = "Invite %s to connect"
 # AN INVITATION ALREADY SENT - F3, MEASURED 2026-09-10 on the profile the
 # Architect invited on 2026-09-09. The control sits in the same action row, an
 # <a> between Message and More:
@@ -375,6 +378,14 @@ REINVITE_RESTRICTION = re.compile(
 # - is a GET that renders LinkedIn's classic invitation modal over a blank page.
 # Loading it sent no invitation-shaped request at all.
 CUSTOM_INVITE = re.compile(r"/preload/custom-invite/\?(?:[^#]*&)?vanityName=([^&#]+)")
+# SINCE 2026-12-09 THE CONTROL'S href IS NOT THIS PAGE ANY MORE (devthrottle#4967):
+# measured 2026-12-10, the top card's Connect <a> has href https://www.linkedin.com/
+# (or the profile's own URL) and still the label "Invite <name> to connect"; the
+# page below, loaded for the profile's slug, still renders the modal described
+# next. people._invitation_page builds it, only for a control whose label names
+# exactly the person on the top card. The slug goes in as the profile URL spells
+# it (already percent-encoded).
+CUSTOM_INVITE_URL = "https://www.linkedin.com/preload/custom-invite/?vanityName=%s"
 
 # THE MODAL. NOT a native <dialog> here, unlike the withdraw confirmation: a
 # div[role=dialog] labelled by the header id. First state:

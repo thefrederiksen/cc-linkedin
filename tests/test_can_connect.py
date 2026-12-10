@@ -23,6 +23,7 @@ from cc_linkedin_kit import people as P
 
 INVITE = {"text": "Connect", "aria": "Invite A Person to connect",
           "href": "/preload/custom-invite/?vanityName=aperson", "disabled": False}
+PAGE = "https://www.linkedin.com/in/aperson/"
 MESSAGE = {"text": "Message", "aria": "", "href": "", "disabled": False}
 FOLLOW = {"text": "Follow", "aria": "", "href": "", "disabled": False}
 
@@ -53,7 +54,7 @@ class ADisabledControlIsNotAnAnswer(unittest.TestCase):
     that kept its href was reported as can_connect: true."""
 
     def test_an_enabled_invite_control_says_yes_and_where(self):
-        can, reason, via, url = P._decide(INVITE, "on the top card", "topcard")
+        can, reason, via, url = P._decide(INVITE, "on the top card", "topcard", "A Person", PAGE)
         self.assertIs(can, True)
         self.assertEqual(via, "topcard")
         self.assertIn("custom-invite", url)
@@ -61,7 +62,7 @@ class ADisabledControlIsNotAnAnswer(unittest.TestCase):
 
     def test_a_disabled_invite_control_is_undecided_with_a_reason(self):
         can, reason, via, url = P._decide(dict(INVITE, disabled=True),
-                                          "on the top card", "topcard")
+                                          "on the top card", "topcard", "A Person", PAGE)
         self.assertIsNone(can, "a control the page has disabled is not a yes")
         self.assertIsNone(via, "and it hands out no invitation")
         self.assertIsNone(url)
@@ -70,18 +71,18 @@ class ADisabledControlIsNotAnAnswer(unittest.TestCase):
 
     def test_an_aria_disabled_control_counts_as_disabled(self):
         # This is what the topcard JS reports for aria-disabled="true".
-        can, _, _, _ = P._decide(dict(INVITE, disabled=True), "in the More menu", "more-menu")
+        can, _, _, _ = P._decide(dict(INVITE, disabled=True), "in the More menu", "more-menu", "A Person", PAGE)
         self.assertIsNone(can)
 
     def test_no_control_decides_nothing_and_says_so_by_returning_nothing(self):
         # _decide is only ever handed a control it found; None means "keep
         # looking", never "the answer is no".
-        self.assertIsNone(P._decide(None, "on the top card", "topcard"))
+        self.assertIsNone(P._decide(None, "on the top card", "topcard", "A Person", PAGE))
 
     def test_a_true_can_connect_always_carries_where_and_how(self):
         # The invariant the self-test asserts, at its source: a yes is only ever
         # produced with the control in hand.
-        can, reason, via, url = P._decide(INVITE, "in the More menu", "more-menu")
+        can, reason, via, url = P._decide(INVITE, "in the More menu", "more-menu", "A Person", PAGE)
         self.assertIs(can, True)
         self.assertEqual(via, "more-menu")
         self.assertTrue(url and "custom-invite" in url)
