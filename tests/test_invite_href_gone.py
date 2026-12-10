@@ -30,8 +30,16 @@ SELF_LINK = dict(HOME, href=PAGE)
 
 
 def through(item, name=NAME, page=PAGE, slug=SLUG, via="topcard"):
-    """read-profile's answer for this control, then connect's pre-check on it."""
-    can, reason, via, url = P._decide(item, "on the top card", via, name, page)
+    """read-profile's answer for this control, then connect's pre-check on it.
+
+    The control goes through _invite first, as it does in _connect: a control
+    _invite does not recognise never reaches _decide, and the refusal is then
+    connect's "no invite control"."""
+    found = P._invite([{"text": "Message", "aria": "", "href": "", "disabled": False}, item])
+    if found is None:
+        return None, N.decide_precheck("2nd", False, "no invite control", False, None, None,
+                                       slug)
+    can, reason, via, url = P._decide(found, "on the top card", via, name, page)
     return url, N.decide_precheck("2nd", can, reason, False, via, url, slug)
 
 
@@ -46,11 +54,20 @@ class TheCardsHrefIsNoLongerThePage(unittest.TestCase):
     def test_profile_href_with_this_persons_label_goes(self):
         self.assertEqual(through(SELF_LINK)[1], ("go", None))
 
-    def test_the_label_is_matched_after_whitespace_is_normalised(self):
-        self.assertEqual(through(dict(HOME, aria="Invite  Jane\nExample to connect"))[1],
+    def test_a_doubled_space_in_the_label_is_normalised(self):
+        self.assertEqual(through(dict(HOME, aria="Invite  Jane Example to connect"))[1],
                          ("go", None))
 
+    def test_a_label_broken_over_lines_is_not_an_invite_control(self):
+        # INVITE_ARIA's .+ does not cross a newline, so _invite never hands this
+        # to _decide. It refuses; it is not normalised into a go.
+        with self.assertRaises(N.Refused):
+            through(dict(HOME, aria="Invite Jane\nExample to connect"))
+
     def test_a_percent_encoded_slug_is_built_as_the_profile_spells_it(self):
+        # The invitation page and the pre-check only. The connect verb's own
+        # landing check refuses an encoded slug before this is reached - that is
+        # devthrottle#4936, separate, and not claimed fixed here.
         page = "https://www.linkedin.com/in/j%C3%B6rg-x/"
         url, decided = through(dict(HOME, aria="Invite Jörg X to connect"),
                                name="Jörg X", page=page, slug="jörg-x")
