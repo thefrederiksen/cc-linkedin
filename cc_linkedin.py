@@ -161,6 +161,11 @@ FIND_CARD = """(first) => {
 class Page(object):
     """One LinkedIn Page admin, driven through one working tab."""
 
+    # The label of the button submit() pressed ("Post" or "Schedule"), set the
+    # moment it is clicked. From then on cmd_post reads any playwright Error as
+    # "clicked, outcome unknown", never as a crash.
+    clicked = None
+
     def __init__(self, browser, page_id, page_name, shot, port):
         self.port = port
         self.browser = browser
@@ -474,44 +479,88 @@ class Page(object):
     # -- submit ------------------------------------------------------------
 
     def submit(self, label, first):
-        """Press Post or Schedule, wait for the page's upload traffic to finish."""
-        pending = {}
+        """Press Post or Schedule, wait for the page's upload traffic to go quiet.
+
+        What the wait saw is what it logs. "upload traffic finished" only when
+        no matching request is still pending. A request set aside as a long
+        poll is named when it is set aside, and again at the end if it never
+        finished; at the 600 s cap the uploads still live are named and the
+        wait does not call itself finished. Nothing waits longer or retries:
+        the read-back is the proof, and the log says what it was read against.
+
+        The share-create request itself is not tracked: no run has recorded
+        which request it is, and the wait does not guess. LinkedIn API calls
+        (/voyager/api/) that complete after the click are logged by path, so
+        the next live post names it."""
+        pending = {}   # id(request) -> (started, url)
+        set_aside = {}
 
         def is_upload(r):
             return r.method in ("PUT", "POST") and ("upload" in r.url.lower() or "dms-uploads" in r.url)
 
-        self.page.on("request", lambda r: pending.__setitem__(id(r), time.time()) if is_upload(r) else None)
-        self.page.on("requestfinished", lambda r: pending.pop(id(r), None))
-        self.page.on("requestfailed", lambda r: pending.pop(id(r), None))
+        def started(r):
+            if is_upload(r):
+                pending[id(r)] = (time.time(), r.url)
+
+        def ended(r, how):
+            pending.pop(id(r), None)
+            set_aside.pop(id(r), None)
+            if self.clicked and r.method == "POST" and "/voyager/api/" in r.url:
+                log("after %s: POST %s %s" % (self.clicked, r.url.split("?")[0][:200], how))
+
+        self.page.on("request", started)
+        self.page.on("requestfinished", lambda r: ended(r, "finished"))
+        self.page.on("requestfailed", lambda r: ended(r, "failed"))
         btn = self.page.locator(".share-creation-state").get_by_role("button", name=label, exact=True)
         if btn.count() != 1:
             die("expected one %s button, found %d" % (label, btn.count()))
         btn.first.click(timeout=10000)
         clicked = time.time()
+        self.clicked = label
         log("%s clicked" % label)
         self.watch_own_navigations()
         self.page.wait_for_selector(".share-creation-state", state="detached", timeout=90000)
         log("composer closed; waiting for the page to finish uploading")
         quiet_since = time.time()
+        live = []
         while time.time() - clicked < 600:
-            # A request "pending" for two minutes is a long poll that happened
-            # to match, not an upload; it must not hold the run (one run sat
-            # ten minutes on such a request, 2026-09-09 14:45).
-            live = [t for t in pending.values() if time.time() - t < 120]
+            # A request "pending" for two minutes is taken for a long poll that
+            # happened to match, not an upload; it must not hold the run (one
+            # run sat ten minutes on such a request, 2026-09-09 14:45). It is
+            # named, so a slow upload chunk set aside here is in the log.
+            now = time.time()
+            for key, (t, url) in list(pending.items()):
+                if now - t >= 120 and key not in set_aside:
+                    set_aside[key] = url
+                    log("set aside as a long poll after 120s pending: %s" % url[:300])
+            live = [url for key, (t, url) in pending.items() if key not in set_aside]
             if live:
-                quiet_since = time.time()
-            elif time.time() - quiet_since >= 15 and time.time() - clicked >= 20:
+                quiet_since = now
+            elif now - quiet_since >= 15 and now - clicked >= 20:
                 break
             time.sleep(1)
-        log("upload traffic finished (%.0fs after %s)" % (time.time() - clicked, label))
+        took = time.time() - clicked
+        if live:
+            log("upload traffic NOT finished at the 600s cap (%.0fs after %s); still pending: %s"
+                % (took, label, "; ".join(u[:300] for u in live)))
+        elif set_aside:
+            log("upload traffic quiet (%.0fs after %s), but %d request(s) set aside are still pending: %s"
+                % (took, label, len(set_aside), "; ".join(u[:300] for u in set_aside.values())))
+        else:
+            log("upload traffic finished (%.0fs after %s)" % (took, label))
 
     def watch_own_navigations(self):
         """From the press of Post on, the posting tab's document belongs to
-        LinkedIn, not to us. Log every main-frame navigation it makes, so a
-        run names what moved the tab instead of leaving it to a traceback."""
-        main = self.page.main_frame
-        self.page.on("framenavigated", lambda f: log("the posting tab navigated by itself to %s"
-                                                     % f.url[:200]) if f == main else None)
+        LinkedIn, not to us. Log each NEW document it loads by itself, so a
+        run names what moved the tab instead of leaving it to a traceback.
+
+        domcontentloaded, not framenavigated: framenavigated also fires for the
+        single-page app's own history (same-document) navigations, which are
+        harmless and would only be chased. domcontentloaded fires once per
+        main-frame document."""
+        tab = self.page
+        tab.on("domcontentloaded", lambda _p: log("the posting tab loaded a new document by itself: %s"
+                                                  % tab.url[:200]))
 
     def reopen_for_readback(self):
         """Close the posting tab and open a fresh working tab for the read-back.
@@ -525,10 +574,15 @@ class Page(object):
         and our goto collides with them. The upload traffic has finished by
         now, and the goto it replaces left that document just the same, so
         closing it loses nothing. A fresh tab has never held anything but the
-        published list."""
+        published list.
+
+        The fresh tab opens BEFORE the posting tab closes: the posting tab has
+        a window of its own, and if that is Chrome's last window, closing it
+        first can end the browser before the read-back has a tab."""
+        fresh = open_working_tab(self.browser)
+        fresh.on("filechooser", self._chooser)
         self.page.close()
-        self.page = open_working_tab(self.browser)
-        self.page.on("filechooser", self._chooser)
+        self.page = fresh
         log("read-back in a fresh tab; the posting tab is closed")
 
     def find_post(self, url, first, minutes):
@@ -635,7 +689,8 @@ def cmd_post(a):
         die("media must be video (%s) or images (%s)" % (", ".join(VIDEO_EXT), ", ".join(IMAGE_EXT)))
     if kinds == {"video", "image"} or (kinds == {"video"} and len(files) > 1):
         die("one video alone, or up to 20 images; not both")
-    text = open(a.text, encoding="utf-8").read().strip()
+    with open(a.text, encoding="utf-8") as f:
+        text = f.read().strip()
     if not text:
         die("text file is empty")
     if len(text) > 3000:
@@ -658,6 +713,7 @@ def cmd_post(a):
     with sync_playwright() as p:
         browser, lp = attach_page(p, a, a.shot or "cc-linkedin")
         ok = False
+        urn = None
         try:
             lp.ensure_empty_composer()
             if first in (lp.page.evaluate("() => document.body.innerText") or ""):
@@ -712,6 +768,18 @@ def cmd_post(a):
             except Exception:
                 pass
             die("timed out; see %s" % shot)
+        except PWError as exc:
+            # Once Post (or Schedule) is clicked the post may be out, so a
+            # playwright Error anywhere after it (the upload wait, the fresh
+            # tab, the read-back's evaluate, the last screenshot) is one FAIL
+            # saying so: the caller records it unconfirmed and never retries.
+            # Before the click it is not a post at all and propagates as before.
+            if not lp.clicked:
+                raise
+            ok = False
+            seen = ("and %s is on the page" % urn) if urn else "so the post may be out"
+            die("%s was clicked, %s, but the run then failed: %s"
+                % (lp.clicked, seen, str(exc).splitlines()[0][:400]))
         finally:
             if not ok:
                 try:
