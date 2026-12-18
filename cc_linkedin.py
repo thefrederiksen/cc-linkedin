@@ -66,6 +66,18 @@ MEASURED ON THE LIVE PAGE, 2026-11-11 (a refused post, reproduced by staging)
     person using the browser is not interrupted and the tab's renderer is not
     starved at idle priority (devthrottle#4340). The final screenshot brings it
     to the front.
+
+MEASURED IN THE REPOSTER'S RUNS, 2026-12-10 AND 2026-12-11 (two posts out, both unconfirmed)
+  * After Post and two minutes of upload, the read-back's goto in the posting
+    tab raised Playwright's "Navigation ... is interrupted by another
+    navigation" to a top-nav link (/mynetwork, then /notifications). It was
+    not a timeout, so nothing caught it: a traceback, exit 1, no FAIL line.
+    The read-back on its own, in a tab that has posted nothing, loads cleanly
+    (three rounds of goto, 2026-12-17, no main-frame navigation but ours).
+  * So the read-back runs in a FRESH working tab, opened once the upload
+    traffic has finished; the posting tab is closed. Any navigation error in
+    the read-back is a FAIL naming it. The posting tab logs every main-frame
+    navigation it makes after Post, so the next one is named in the run.
 """
 import argparse
 import datetime
@@ -477,6 +489,7 @@ class Page(object):
         btn.first.click(timeout=10000)
         clicked = time.time()
         log("%s clicked" % label)
+        self.watch_own_navigations()
         self.page.wait_for_selector(".share-creation-state", state="detached", timeout=90000)
         log("composer closed; waiting for the page to finish uploading")
         quiet_since = time.time()
@@ -492,10 +505,46 @@ class Page(object):
             time.sleep(1)
         log("upload traffic finished (%.0fs after %s)" % (time.time() - clicked, label))
 
+    def watch_own_navigations(self):
+        """From the press of Post on, the posting tab's document belongs to
+        LinkedIn, not to us. Log every main-frame navigation it makes, so a
+        run names what moved the tab instead of leaving it to a traceback."""
+        main = self.page.main_frame
+        self.page.on("framenavigated", lambda f: log("the posting tab navigated by itself to %s"
+                                                     % f.url[:200]) if f == main else None)
+
+    def reopen_for_readback(self):
+        """Close the posting tab and open a fresh working tab for the read-back.
+
+        devthrottle-marketing, 10 and 11 Dec 2026 (videos M1fThTiqKYY and
+        gnvYg-_8tq8): both posts went out, but the read-back's goto in the
+        posting tab raised "Navigation ... is interrupted by another
+        navigation" to a top-nav link (/mynetwork, then /notifications, each
+        with LinkedIn's click tracking from the company-admin page). After two
+        minutes of upload work that document starts navigations of its own,
+        and our goto collides with them. The upload traffic has finished by
+        now, and the goto it replaces left that document just the same, so
+        closing it loses nothing. A fresh tab has never held anything but the
+        published list."""
+        self.page.close()
+        self.page = open_working_tab(self.browser)
+        self.page.on("filechooser", self._chooser)
+        log("read-back in a fresh tab; the posting tab is closed")
+
     def find_post(self, url, first, minutes):
+        """The published list does not update live, so it is reloaded until the
+        post shows or `minutes` pass. A navigation that fails other than by a
+        timeout is a FAIL naming it: the post was clicked, so the caller must
+        read it as unconfirmed, never as a crash."""
         deadline = time.time() + minutes * 60
         while time.time() < deadline:
-            self.page.goto(url, wait_until="domcontentloaded", timeout=60000)
+            try:
+                self.page.goto(url, wait_until="domcontentloaded", timeout=60000)
+            except PWTimeout:
+                raise
+            except PWError as exc:
+                die("Post was clicked and the upload finished, but the read-back of the published list "
+                    "failed: %s" % str(exc).splitlines()[0][:400])
             time.sleep(5)
             urn = self.page.evaluate(FIND_CARD, first)
             if urn:
@@ -643,6 +692,7 @@ def cmd_post(a):
                       % (base, when.strftime("%Y-%m-%d %H:%M"), hit[0]["when"], time.time() - t0))
             else:
                 lp.submit("Post", first)
+                lp.reopen_for_readback()
                 urn = lp.find_post(lp.admin, first, 5)
                 if not urn:
                     die("Post was clicked and the upload finished, but no post beginning %r is on "
