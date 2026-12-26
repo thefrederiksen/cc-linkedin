@@ -1089,7 +1089,7 @@ def guard_file_chooser(page):
     """Make it impossible for this tab to put a native 'Open' dialog on screen.
 
     devthrottle#4901. Files only ever reach LinkedIn through DOM.setFileInputFiles
-    (Playwright's set_input_files), which opens no dialog. But a page can open
+    (cc_linkedin.give_files), which opens no dialog. But a page can open
     a chooser by itself: the Page admin screen's Photo button does on any
     mouse click that lands on it, and the media editor's own controls can. A
     native dialog opened that way outlives the run whenever the run is killed
