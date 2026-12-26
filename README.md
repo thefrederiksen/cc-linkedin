@@ -277,6 +277,8 @@ detail.
   browser automation can close. The file goes on the hidden input instead, which
   is what every browser-based LinkedIn poster does (Selenium `send_keys`,
   Playwright `set_input_files`, Puppeteer `uploadFile`: all the same CDP call).
+  The attach says `is_local=True`; without it Playwright sends the file's
+  content instead of its path and refuses 50 MB or more.
 * The discard prompt's Discard button sits exactly over the admin page's Photo
   button. A mouse click that lands late opens Photo's file chooser. Dismiss and
   Discard are therefore pressed with the keyboard.

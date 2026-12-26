@@ -274,7 +274,7 @@ class RecordingPlaywright(object):
         self.browser = browser
         self.urls = []
 
-    def connect_over_cdp(self, url, timeout=None):
+    def connect_over_cdp(self, url, timeout=None, is_local=None):
         self.urls.append((url, timeout))
         return self.browser
 
@@ -317,7 +317,7 @@ class TheBrowserAttachesThroughTheProxy(AttachCase):
         B.TargetHidingProxy = factory
 
         class Refusing(RecordingPlaywright):
-            def connect_over_cdp(self, url, timeout=None):
+            def connect_over_cdp(self, url, timeout=None, is_local=None):
                 raise B.PWError("Timeout 15000ms exceeded")
         B.sync_playwright = lambda: Refusing(None)
         import contextlib

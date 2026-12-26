@@ -114,7 +114,7 @@ class FakePlaywright(object):
         self.chromium = self
         self.browser = browser
 
-    def connect_over_cdp(self, url, timeout=None):
+    def connect_over_cdp(self, url, timeout=None, is_local=None):
         return self.browser
 
     def start(self):
