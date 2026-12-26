@@ -95,6 +95,13 @@ from cc_linkedin_kit.browser import (AttachError, BrowserLock, Pace, attach_cdp,
 VIDEO_EXT = (".mp4", ".mov", ".webm", ".avi", ".m4v", ".mpeg", ".mpg", ".wmv", ".flv")
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".gif", ".webp")
 FILE_INPUT = "input#media-editor-file-selector__file-input"
+
+# The wait for a video's upload (Page.submit). LinkedIn uploads after the click.
+UPLOAD_CAP = 2700           # the longest it may take: the biggest film made so far, 3.0 GB, at UPLOAD_FLOOR
+UPLOAD_FLOOR = 1.1e6        # bytes a second (9 Mbit/s): the slowest line that cap allows for 3 GB
+UPLOAD_STALL = 300          # no progress for this long, plus one request's own time, is a stall
+UPLOAD_QUIET = 30           # after the last byte: LinkedIn's own closing requests
+UPLOAD_BODY = 256 * 1024    # a request this big is an upload whatever its address
 LIVE_BUTTON = re.compile(r"^(Dismiss|Discard|Post|Schedule)$")
 
 
@@ -132,6 +139,13 @@ EDITOR_INPUTS = """(sel) => {
 }"""
 
 
+def body_bytes(request):
+    """How many bytes a finished request sent, by its own Content-Length. (Not
+    request.sizes(): that says 0 for a file, measured 25 Dec 2026.)"""
+    size = request.all_headers().get("content-length") or "0"
+    return int(size) if size.isdigit() else 0
+
+
 def editor_inputs(found):
     """The file inputs that belong to the media editor, out of every file input
     on the page (EDITOR_INPUTS). Anything outside the editor's modal is not
@@ -165,6 +179,9 @@ class Page(object):
     # moment it is clicked. From then on cmd_post reads any playwright Error as
     # "clicked, outcome unknown", never as a crash.
     clicked = None
+
+    # The size of the video attach() put in the composer, 0 without one.
+    video_bytes = 0
 
     def __init__(self, browser, page_id, page_name, shot, port):
         self.port = port
@@ -342,6 +359,7 @@ class Page(object):
             if ext in (".png", ".jpg", ".jpeg", ".gif", ".webp") and "image/" not in accept:
                 die("the file input does not accept images: %r" % accept)
         self.page.locator(FILE_INPUT).set_input_files(files)
+        self.video_bytes = sum(os.path.getsize(f) for f in files if f.lower().endswith(VIDEO_EXT))
         log("file set: %s (%.1f MB)" % (", ".join(names), sum(os.path.getsize(f) for f in files) / 1048576.0))
         # proof the editor took THESE files: a control named after each, and Next enabled
         for n in names:
@@ -479,34 +497,47 @@ class Page(object):
     # -- submit ------------------------------------------------------------
 
     def submit(self, label, first):
-        """Press Post or Schedule, wait for the page's upload traffic to go quiet.
+        """Press Post or Schedule, then keep this tab open until the upload is done.
 
-        What the wait saw is what it logs. "upload traffic finished" only when
-        no matching request is still pending. A request set aside as a long
-        poll is named when it is set aside, and again at the end if it never
-        finished; at the 600 s cap the uploads still live are named and the
-        wait does not call itself finished. Nothing waits longer or retries:
-        the read-back is the proof, and the log says what it was read against.
+        LinkedIn uploads the video from this tab, after the click, so closing
+        it early cuts the video off. A video is up when LinkedIn has answered
+        2xx to requests that carried at least as many bytes as the file holds.
+        Only such an answer is progress: a request that starts, fails or is
+        retried is not. With no progress for UPLOAD_STALL, or at UPLOAD_CAP,
+        the run ends in a FAIL that says the button was clicked. The caller
+        reads that as unconfirmed: never as posted, never as safe to repeat.
+
+        The wait runs on the page's own clock (wait_for_timeout), not on
+        time.sleep. Playwright's sync API delivers no event while Python
+        sleeps, so the old loop never saw an upload finish: of the 24 waits in
+        the Reposter's log to 11 Dec 2026, 18 end at 134 or 135 s, its own two
+        timers added up, and 6 at 20 or 21 s, its shortest wait.
 
         The share-create request itself is not tracked: no run has recorded
         which request it is, and the wait does not guess. LinkedIn API calls
         (/voyager/api/) that complete after the click are logged by path, so
         the next live post names it."""
-        pending = {}   # id(request) -> (started, url)
-        set_aside = {}
+        pending = {}   # request -> when it started
+        finished = []  # answered requests, not counted yet
+        set_aside = set()
 
         def is_upload(r):
             return r.method in ("PUT", "POST") and ("upload" in r.url.lower() or "dms-uploads" in r.url)
 
         def started(r):
             if is_upload(r):
-                pending[id(r)] = (time.time(), r.url)
+                pending[r] = time.time()
 
         def ended(r, how):
-            pending.pop(id(r), None)
-            set_aside.pop(id(r), None)
-            if self.clicked and r.method == "POST" and "/voyager/api/" in r.url:
-                log("after %s: POST %s %s" % (self.clicked, r.url.split("?")[0][:200], how))
+            pending.pop(r, None)
+            set_aside.discard(r)
+            if self.clicked and r.method in ("PUT", "POST"):
+                if how == "finished":
+                    finished.append(r)      # read in the loop: a handler may not call Playwright
+                if r.method == "POST" and "/voyager/api/" in r.url:
+                    log("after %s: POST %s %s" % (self.clicked, r.url.split("?")[0][:200], how))
+                elif how == "failed" and is_upload(r):
+                    log("upload request FAILED: %s" % r.url.split("?")[0][:200])
 
         self.page.on("request", started)
         self.page.on("requestfinished", lambda r: ended(r, "finished"))
@@ -521,33 +552,59 @@ class Page(object):
         self.watch_own_navigations()
         self.page.wait_for_selector(".share-creation-state", state="detached", timeout=90000)
         log("composer closed; waiting for the page to finish uploading")
-        quiet_since = time.time()
-        live = []
-        while time.time() - clicked < 600:
-            # A request "pending" for two minutes is taken for a long poll that
-            # happened to match, not an upload; it must not hold the run (one
-            # run sat ten minutes on such a request, 2026-09-09 14:45). It is
-            # named, so a slow upload chunk set aside here is in the log.
+        need, sent, biggest = self.video_bytes, 0, 0
+        moved = told = quiet_since = time.time()
+        up_at = None if need else clicked
+        while True:
+            self.page.wait_for_timeout(1000)
             now = time.time()
-            for key, (t, url) in list(pending.items()):
-                if now - t >= 120 and key not in set_aside:
-                    set_aside[key] = url
-                    log("set aside as a long poll after 120s pending: %s" % url[:300])
-            live = [url for key, (t, url) in pending.items() if key not in set_aside]
+            while finished:
+                r = finished.pop(0)
+                size = body_bytes(r)
+                if not (is_upload(r) or size >= UPLOAD_BODY):
+                    continue
+                status = r.response().status
+                if not 200 <= status < 300:
+                    log("upload request answered HTTP %d: %s" % (status, r.url.split("?")[0][:200]))
+                elif size:
+                    sent, biggest, moved = sent + size, max(biggest, size), now
+            if up_at is None:
+                if sent >= need:
+                    up_at = quiet_since = now
+                    log("video uploaded: %.1f of %.1f MB, %.0fs after %s"
+                        % (sent / 1e6, need / 1e6, now - clicked, label))
+                    continue
+                # Nothing shows how far ONE request has got, so a big one is
+                # given the time its size takes at UPLOAD_FLOOR on top. Until
+                # the first is answered, it may be carrying the whole file.
+                patience = UPLOAD_STALL + (biggest or need) / UPLOAD_FLOOR
+                if now - clicked >= UPLOAD_CAP or now - moved >= patience:
+                    die("%s was clicked but the video's upload did not finish: %.1f of %.1f MB after %.0fs, "
+                        "the last progress %.0fs ago, so the post may be out"
+                        % (label, sent / 1e6, need / 1e6, now - clicked, now - moved))
+                if now - told >= 60:
+                    told = now
+                    log("uploading: %.1f of %.1f MB, %.0fs after %s" % (sent / 1e6, need / 1e6, now - clicked, label))
+                continue
+            # The video is up (or there is none). What is left is small. A
+            # request pending for two minutes is taken for a long poll that
+            # happened to match, not an upload; it must not hold the run.
+            for r, t in pending.items():
+                if now - t >= 120 and r not in set_aside:
+                    set_aside.add(r)
+                    log("set aside as a long poll after 120s pending: %s" % r.url[:300])
+            live = [r.url for r in pending if r not in set_aside]
             if live:
                 quiet_since = now
-            elif now - quiet_since >= 15 and now - clicked >= 20:
-                break
-            time.sleep(1)
-        took = time.time() - clicked
-        if live:
-            log("upload traffic NOT finished at the 600s cap (%.0fs after %s); still pending: %s"
-                % (took, label, "; ".join(u[:300] for u in live)))
-        elif set_aside:
-            log("upload traffic quiet (%.0fs after %s), but %d request(s) set aside are still pending: %s"
-                % (took, label, len(set_aside), "; ".join(u[:300] for u in set_aside.values())))
-        else:
-            log("upload traffic finished (%.0fs after %s)" % (took, label))
+            elif now - quiet_since >= UPLOAD_QUIET:
+                log("upload traffic %s (%.0fs after %s)"
+                    % ("quiet, %d request(s) set aside" % len(set_aside) if set_aside else "finished",
+                       now - clicked, label))
+                return
+            if now - up_at >= 600:
+                log("upload traffic NOT finished 600s after the video was up; still pending: %s"
+                    % "; ".join(u[:300] for u in live))
+                return
 
     def watch_own_navigations(self):
         """From the press of Post on, the posting tab's document belongs to

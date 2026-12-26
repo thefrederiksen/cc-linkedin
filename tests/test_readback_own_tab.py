@@ -373,14 +373,21 @@ class Req(object):
     def __init__(self, method, url):
         self.method, self.url = method, url
 
+    def all_headers(self):
+        return {}
+
+    def response(self):
+        return type("Response", (), dict(status=201))()
+
 
 class SubmitTab(object):
     """The posting tab, as submit drives it: one Post button, a composer that
     detaches at once, and request events the test fires."""
 
-    def __init__(self, on_click):
+    def __init__(self, on_click, clock=None):
         self.handlers = {}
         self.on_click = on_click
+        self.clock = clock
         self.main_frame = object()
 
     def on(self, event, fn):
@@ -409,13 +416,16 @@ class SubmitTab(object):
     def wait_for_selector(self, sel, **kw):
         pass
 
+    def wait_for_timeout(self, ms):
+        self.clock.sleep(ms / 1000.0)
+
 
 def run_submit(script):
     """Run Page.submit("Post") on a fake clock. `script(tab, clock)` sets up
     the requests. Returns the log."""
     clock = FakeClock()
     holder = {}
-    tab = SubmitTab(lambda: script(holder["tab"], clock))
+    tab = SubmitTab(lambda: script(holder["tab"], clock), clock)
     holder["tab"] = tab
     lp = bare_page(tab)
     real = C.time
@@ -435,8 +445,9 @@ UPLOAD = "https://www.linkedin.com/dms-uploads/sp/v2/D4E05AQ/chunk-7"
 class SubmitWaitSaysWhatItSaw(unittest.TestCase):
     """Finding 3. At the 600 s cap the wait logged "upload traffic finished"
     while uploads were live, and a request pending over 120 s was dropped
-    without a word. The wait does not grow and nothing retries: the log names
-    what is still pending instead of claiming it finished."""
+    without a word. Nothing retries: the log names what is still pending
+    instead of claiming it finished. These are posts with no video, or what is
+    left once the video is up; the video itself is in test_upload_wait.py."""
 
     def test_an_upload_that_finishes_is_still_reported_finished(self):
         def script(tab, clock):

@@ -272,7 +272,10 @@ shaped the way it is; the module docstring in `cc_linkedin.py` carries the
 detail.
 
 * The video is uploaded AFTER the Post click, from inside the page. Navigate away
-  and nothing is posted. The published list does not update live either.
+  and nothing is posted. The published list does not update live either. So the
+  tab stays open until LinkedIn has accepted as many bytes as the file holds, for
+  up to 45 minutes. A stalled or lost upload is a FAIL that says Post was
+  clicked: look at the Page before posting it again.
 * The composer's "Upload from computer" button opens a native OS dialog that no
   browser automation can close. The file goes on the hidden input instead, which
   is what every browser-based LinkedIn poster does (Selenium `send_keys`,
