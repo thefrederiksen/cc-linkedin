@@ -1055,12 +1055,17 @@ def attach_cdp(pw, port, timeout_ms=ATTACH_TIMEOUT_MS):
     cannot be put in place - no Chrome, or a Chrome that will not list its
     targets - and PWError when Playwright's own attach fails.
 
+    is_local: this Chrome is always on this machine (127.0.0.1). Without it
+    Playwright takes a browser attached over CDP to be on another one, sends a
+    file's content instead of its path, and refuses 50 MB or more (the
+    Reposter's posts of 25 and 29 Nov 2026).
+
     The proxy stops by itself when Playwright disconnects (browser.close()).
     The caller stops it explicitly only when connect_over_cdp raised."""
     proxy = TargetHidingProxy(port)
     url = proxy.start()
     try:
-        browser = pw.chromium.connect_over_cdp(url, timeout=timeout_ms)
+        browser = pw.chromium.connect_over_cdp(url, timeout=timeout_ms, is_local=True)
     except BaseException:
         proxy.stop()
         raise
@@ -1089,7 +1094,7 @@ def guard_file_chooser(page):
     """Make it impossible for this tab to put a native 'Open' dialog on screen.
 
     devthrottle#4901. Files only ever reach LinkedIn through DOM.setFileInputFiles
-    (cc_linkedin.give_files), which opens no dialog. But a page can open
+    (Playwright's set_input_files), which opens no dialog. But a page can open
     a chooser by itself: the Page admin screen's Photo button does on any
     mouse click that lands on it, and the media editor's own controls can. A
     native dialog opened that way outlives the run whenever the run is killed

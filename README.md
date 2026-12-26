@@ -276,10 +276,9 @@ detail.
 * The composer's "Upload from computer" button opens a native OS dialog that no
   browser automation can close. The file goes on the hidden input instead, which
   is what every browser-based LinkedIn poster does (Selenium `send_keys`,
-  Puppeteer `uploadFile`: the CDP call `DOM.setFileInputFiles`). The tool makes
-  that call itself and gives Chrome the path. Playwright's `set_input_files`
-  sends the content instead when it is attached over CDP, and refuses more than
-  50 MB.
+  Playwright `set_input_files`, Puppeteer `uploadFile`: all the same CDP call).
+  The attach says `is_local=True`; without it Playwright sends the file's
+  content instead of its path and refuses 50 MB or more.
 * The discard prompt's Discard button sits exactly over the admin page's Photo
   button. A mouse click that lands late opens Photo's file chooser. Dismiss and
   Discard are therefore pressed with the keyboard.

@@ -81,7 +81,6 @@ MEASURED IN THE REPOSTER'S RUNS, 2026-12-10 AND 2026-12-11 (two posts out, both 
 """
 import argparse
 import datetime
-import json
 import os
 import re
 import sys
@@ -140,27 +139,6 @@ def editor_inputs(found):
     eight more inputs on the admin page, and counting the whole page refused a
     post that was fine."""
     return [i for i in found if i.get("editor")]
-
-
-def give_files(page, selector, files):
-    """Give the file input its files as PATHS, which Chrome opens itself.
-
-    Not Playwright's set_input_files: attached over CDP it takes the browser to
-    be on another machine, so it sends the files' content through the debugging
-    connection and refuses more than 50 MB (25 and 29 Nov 2026). The Chrome we
-    drive is always on this machine (127.0.0.1), so a path is all it needs, and
-    every file goes this way whatever its size. Chrome fires the input's own
-    input and change events, as it does for a person's choice."""
-    cdp = page.context.new_cdp_session(page)
-    try:
-        found = cdp.send("Runtime.evaluate",
-                         {"expression": "document.querySelector(%s)" % json.dumps(selector)})
-        target = found["result"].get("objectId")
-        if not target:
-            die("the media editor's file input went away before the file was set")
-        cdp.send("DOM.setFileInputFiles", {"files": list(files), "objectId": target})
-    finally:
-        cdp.detach()
 
 
 EDITOR_TEXT = """() => {
@@ -363,7 +341,7 @@ class Page(object):
                 die("the file input does not accept video/mp4: %r" % accept)
             if ext in (".png", ".jpg", ".jpeg", ".gif", ".webp") and "image/" not in accept:
                 die("the file input does not accept images: %r" % accept)
-        give_files(self.page, FILE_INPUT, files)
+        self.page.locator(FILE_INPUT).set_input_files(files)
         log("file set: %s (%.1f MB)" % (", ".join(names), sum(os.path.getsize(f) for f in files) / 1048576.0))
         # proof the editor took THESE files: a control named after each, and Next enabled
         for n in names:

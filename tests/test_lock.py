@@ -44,7 +44,7 @@ class FakePlaywright(object):
         self.chromium = self
 
     # -- the entry steps, in the order Browser.__enter__ performs them -------
-    def connect_over_cdp(self, url, timeout=None):
+    def connect_over_cdp(self, url, timeout=None, is_local=None):
         if self.fail_at == "connect":
             raise B.PWError("no browser here")
         return FakeBrowser(self.fail_at)
